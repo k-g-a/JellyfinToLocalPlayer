@@ -15,6 +15,7 @@ from code.jellyfin_api import JellyfinApi
 from code.jellyfin_api_thin import JellyfinApiThin
 from code.simkl_sync import simkl_sync_main
 from code.trakt_sync import trakt_sync_main
+from code.trakt_api import TraktApi
 from code.update import install_archive, RELEASE_URL
 
 ITEM = '0123456789abcdef0123456789abcdef'
@@ -221,6 +222,24 @@ class UpdaterTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 install_archive(archive, root, config)
             self.assertFalse((root / 'README.md').exists())
+
+
+class TraktTokenTests(unittest.TestCase):
+    def test_refresh_only_when_expiring_within_one_day(self):
+        for days_left, refresh in ((2, False), (1, True), (.5, True), (-1, True)):
+            with self.subTest(days_left=days_left):
+                api = object.__new__(TraktApi)
+                api.code_received = False
+                api.access_token = {'access_token': 'token', 'created_at': 1000,
+                                    'expires_in': days_left * 86400}
+                api.req = Mock(headers={})
+                api.is_token_saved = Mock(return_value=True)
+                api.refresh_access_token = Mock()
+                with patch('code.trakt_api.time.time', return_value=1000):
+                    api.init_token_workflow()
+                self.assertEqual(api.refresh_access_token.called, refresh)
+                if not refresh:
+                    self.assertEqual(api.req.headers['Authorization'], 'Bearer token')
 
 
 if __name__ == '__main__':
