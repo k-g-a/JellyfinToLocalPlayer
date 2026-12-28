@@ -454,7 +454,15 @@ def list_episodes(data: dict):
             for i in range(0, len(lst), chunk_size):
                 yield lst[i:i + chunk_size]
         # limit the number of random playlist entries to avoid HTTP Error 414: URI Too Long
-        ids = [ep['Id'] for ep in playlist_info][:200]
+        # Adapted from kjtsune/embyToLocalPlayer@128c56c (#200). Keep the
+        # selected item plus following entries, even when it is beyond #200.
+        ids = [str(ep['Id']) for ep in playlist_info]
+        try:
+            current_index = ids.index(str(data['item_id']))
+        except ValueError:
+            logger.info('playlist: starting item missing; keep current file only')
+            return [fill_data_type_provider_ids()]
+        ids = ids[current_index:current_index + 200]
         _eps_parts = []
         for _ids in chunk_list(ids, 200):
             params.update({'Fields': 'MediaSources,Path,ProviderIds',
@@ -468,6 +476,8 @@ def list_episodes(data: dict):
             for _part in _eps_parts[1:]:
                 episodes['Items'].extend(_part['Items'])
             logger.info(f'playlist_info items count: {len(ids)}, may too large')
+        order = {item_id: index for index, item_id in enumerate(ids)}
+        episodes['Items'].sort(key=lambda item: order.get(str(item['Id']), len(ids)))
 
     else:
         params.update({'Fields': 'MediaSources,Path,ProviderIds',
@@ -497,6 +507,9 @@ def list_episodes(data: dict):
             return [fill_data_type_provider_ids()]
 
     episodes = [i for i in episodes['Items'] if 'Path' in i]
+    if not episodes:
+        logger.info('playlist: no playable items returned; keep current file only')
+        return [fill_data_type_provider_ids()]
     episodes = strm_file_name_sync(data['file_path'], episodes)
     episodes = [parse_item(i, o) for (o, i) in enumerate(episodes)]
 

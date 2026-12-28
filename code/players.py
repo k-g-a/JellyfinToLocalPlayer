@@ -117,6 +117,9 @@ def mpv_player_start(cmd, start_sec=None, sub_file=None, media_title=None, get_s
     activate_window_by_pid(player.pid)
 
     mpv = init_player_instance(MPV, start_mpv=False, ipc_socket=pipe_name)
+    if not mpv:
+        # Upstream 221bc6c: do not restore speed or send commands when IPC failed.
+        return dict(mpv=None) if get_stop_sec else None
     if sub_file and is_mpvnet and mpv:
         _cmd = ['sub-add', sub_file]
         mpv.command(*_cmd)
@@ -260,6 +263,14 @@ def playlist_add_mpv(mpv: MPV, data, eps_data=None, limit=10):
         if _basename == data['basename']:
             _ep['is_start_file'] = True
             cur_index = _index
+    if cur_index is None:
+        # Upstream #200 can also occur when the server omits the starting item.
+        # Keep monitoring/reporting the already playing file without adding a
+        # playlist that does not contain it.
+        logger.info('mpv playlist: starting item missing; keep current file only')
+        key = data['basename'] if is_iina and mount_disk_mode else data['media_title']
+        data['is_start_file'] = True
+        return {key: data}
     pre_index = cur_index - limit
     pre_index = 0 if pre_index < 0 else pre_index
     pre_list = episodes[pre_index:cur_index]
@@ -316,7 +327,7 @@ def stop_sec_mpv(mpv: MPV, stop_sec_only=True, **_):
             chapters_raw = mpv.command('get_property', 'chapter-list') if dura_start else None
             chapter_index = mpv.command('get_property', 'chapter') if dura_start else None
             chapter_unique = f'{media_title}-{chapter_index}' if dura_start else None
-            if not tmp_sec:
+            if tmp_sec is None:
                 print('.', end='')
             else:
                 mpv_play_speed[media_title] = speed
