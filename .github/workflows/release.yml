@@ -41,6 +41,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pip install -r requirements.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/backend.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/playlists.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/playback_feedback.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/release.py --artifacts artifacts --run-embedded
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem artifacts/*.zip | ForEach-Object {

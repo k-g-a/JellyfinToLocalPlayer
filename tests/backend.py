@@ -58,7 +58,11 @@ class PlaybackTests(unittest.TestCase):
             'http://jellyfin.test:8096/Sessions/Playing',
             'http://jellyfin.test:8096/Sessions/Playing/Stopped'])
         self.assertEqual(request.call_args.kwargs['_json']['PositionTicks'], 978 * 10**7)
-        self.assertEqual(request.call_args.kwargs['headers'], data['headers'])
+        headers = request.call_args.kwargs['headers']
+        for name, value in data['headers'].items():
+            self.assertEqual(headers[name], value)
+        self.assertEqual(headers['X-Emby-Authorization'], data['headers']['Authorization'])
+        self.assertEqual(headers['X-Emby-Device-Id'], 'device')
         configs.raw['jellyfin']['update_progress'] = 'no'
         with patch.object(net_tools, 'requests_urllib') as request:
             net_tools.update_server_playback_progress(980, data)

@@ -19,6 +19,8 @@ From the repository root:
 ```sh
 python -m compileall -q main.py code tests
 python tests/backend.py
+python tests/playlists.py
+python tests/playback_feedback.py
 python tests/instances.py
 npm ci
 npm test

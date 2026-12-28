@@ -7,7 +7,8 @@ import urllib.parse
 from code.configs import configs, MyLogger
 from code.downloader import Downloader
 from code.jellyfin_api_thin import JellyfinApiThin
-from code.net_tools import (get_redirect_url, requests_urllib, realtime_playing_request_sender,
+from code.playback_feedback import PlaybackFeedback
+from code.net_tools import (get_redirect_url, requests_urllib,
                              update_server_playback_progress, sync_third_party_for_eps, check_miss_runtime_start_sec)
 from code.players import start_player_func_dict, playlist_func_dict, stop_sec_func_dict, prefetch_data
 from code.tools import activate_window_by_pid
@@ -26,6 +27,7 @@ class BaseInit:
         self.playlist_total_sec = {}
         self.is_http_sub = bool(data.get('sub_file'))
         self.jellyfin_thin = JellyfinApiThin(data)
+        self.feedback = PlaybackFeedback(self.jellyfin_thin)
 
 
 class BaseManager(BaseInit):
@@ -100,6 +102,15 @@ class BaseManager(BaseInit):
             logger.info(f'auto play: {next_media_title}')
 
     def update_playlist_time_loop(self):
+        try:
+            self._collect_playlist_time()
+        finally:
+            self.feedback.close()
+            # Stop live reports before clearing positions or doing final reports.
+            prefetch_data['on'] = False
+            prefetch_data['stop_sec_dict'].clear()
+
+    def _collect_playlist_time(self):
         if configs.raw.getboolean('dev', 'http_sub_auto_next_ep', fallback=False) and (
                 (self.is_http_sub and self.player_name == 'potplayer')
                 or (self.is_http_sub and self.player_name == 'vlc' and os.name != 'nt')):
@@ -112,10 +123,6 @@ class BaseManager(BaseInit):
                 self.playlist_time, self.playlist_total_sec = stop_fun_res
             else:
                 self.playlist_time = stop_fun_res
-
-        # Multiple player instances are not supported yet, not handled for now
-        prefetch_data['on'] = False
-        prefetch_data['stop_sec_dict'].clear()
 
     def prefetch_next_ep_playback_info(self):
         try:
@@ -130,6 +137,12 @@ class BaseManager(BaseInit):
             self.jellyfin_thin.get_playback_info(next_ep['item_id'], timeout=60)
 
     def update_playback_for_eps(self):
+        self.feedback.close()
+        # The live poller may observe a very short playback before the position
+        # monitor gets its first sample. It must still receive a final stop.
+        for key, position in self.feedback.positions.items():
+            if self.playlist_time.get(key) is None:
+                self.playlist_time[key] = position
         need_update_eps = []
         if not self.playlist_data:
             logger.error(f'skip update progress: playlist_data not found')
@@ -139,11 +152,13 @@ class BaseManager(BaseInit):
             if not ep:
                 logger.error(f'skip update progress: {key=} {_stop_sec=} not in playlist_data')
                 continue
-            if not _stop_sec:
+            realtime = ep.get('realtime_data', {})
+            live_attempted = realtime.get('attempted') or realtime.get('start')
+            if _stop_sec is None or (not _stop_sec and not live_attempted):
                 continue
             start_sec = ep.get('start_sec') or 0
             _stop_sec = int(_stop_sec)
-            if abs(_stop_sec - int(start_sec)) < 20:
+            if abs(_stop_sec - int(start_sec)) < 20 and not live_attempted:
                 logger.info(f"skip update progress, {ep['basename']} start_sec stop_sec too close")
                 continue
             ep['_stop_sec'] = _stop_sec
@@ -210,54 +225,34 @@ class PrefetchManager(BaseInit):  # Multiple player instances are not supported 
 
     def realtime_playing_feedback_loop(self):
         mpv = self.player_kwargs.get('mpv')
-        if not mpv or not configs.check_str_match(self.data['netloc'], 'dev', 'playing_feedback_host', log_by=True):
+        if not mpv or not configs.raw.getboolean('jellyfin', 'update_progress', fallback=True) \
+                or not configs.check_str_match(self.data['netloc'], 'dev', 'playing_feedback_host', log_by=True):
             return
         if self.data.get('total_sec') == 3600 * 24:
             # this would cause playback to unexpectedly be marked as completed
             logger.info('playing_feedback not support strm, skip')
             return
-        stop_sec_dict = prefetch_data['stop_sec_dict']
-        prefetch_data['on'] = True
-        last_key = None
-        req_sec = 0
-        interval = 5
-        pause_sec = 0
-        last_ep = None
-        while prefetch_data['on']:
+        while not self.feedback.stopped.is_set():
             try:
                 key = mpv.command('get_property', 'media-title')
+                # Sample position from the same player as pause/speed rather than
+                # relying on another thread's cached position (which drops zero).
+                cur_sec = mpv.command('get_property', 'time-pos')
                 speed = mpv.command('get_property', 'speed')
-                if mpv.command('get_property', 'pause'):
-                    pause_sec += interval
-                else:
-                    pause_sec = 0
+                paused = bool(mpv.command('get_property', 'pause'))
+                if key != mpv.command('get_property', 'media-title'):
+                    continue  # a file transition split this sample
             except Exception:
                 break
-            cur_sec = stop_sec_dict.get(key)
             ep = self.playlist_data.get(key)
-            if not all([cur_sec, ep]):
-                time.sleep(0.5)
-                continue
-            if key != last_key:
-                if last_ep:
-                    last_sec = stop_sec_dict[last_key]
-                    logger.trace(f'updating end {last_sec=} {last_ep["basename"]}')
-                    realtime_playing_request_sender(data=last_ep, cur_sec=last_sec, method='end')
-                    last_ep['update_success'] = True
-                realtime_playing_request_sender(data=ep, cur_sec=cur_sec, method='start')
-                last_ep = ep
-                last_key = key
-                req_sec = cur_sec
-                time.sleep(interval)
-                logger.trace(f'updating start {cur_sec=} {last_ep["basename"]}')
-                continue
-            after_sec = cur_sec - req_sec
-            if 180 < pause_sec or 0 < after_sec < 30 * speed:  # try to increase the reporting interval as much as possible
-                time.sleep(interval)
-                continue
-            realtime_playing_request_sender(data=ep, cur_sec=cur_sec)
-            req_sec = cur_sec
-            time.sleep(interval)
+            if ep and ep.get('total_sec') == 86400:
+                logger.info('live playback: skip episode with unknown runtime')
+                break
+            if ep and cur_sec is not None and cur_sec >= 0:
+                if not os.path.splitext(ep['file_path'])[-1].lower().endswith(('.iso', '.m3u8')):
+                    self.feedback.update(key, ep, cur_sec, paused, speed or 1,
+                                         previous_positions=prefetch_data['stop_sec_dict'])
+            self.feedback.stopped.wait(5 if ep and cur_sec is not None else 0.5)
 
     def redirect_next_ep_loop(self):
         mpv = self.player_kwargs.get('mpv')
