@@ -265,7 +265,9 @@ class TraktApi:
         if not self.access_token.get('access_token'):
             return
         expires_time = self.access_token['created_at'] + self.access_token['expires_in']
-        if expires_time > time.time() + 7 * 86400:
+        # kjtsune/embyToLocalPlayer@6406161: avoid refreshing a usable token
+        # throughout the entire week preceding expiry.
+        if expires_time > time.time() + 1 * 86400:
             self.req.headers.update({'Authorization': f'Bearer {self.access_token["access_token"]}'})
             return True
 

@@ -4,7 +4,7 @@
 
 The backend starts a player at Jellyfin's saved position, builds the episode playlist where the adapter
 supports it, monitors playback and reports positions when playback stops. Completion is handled through
-Jellyfin's playback reporting. `[jellyfin] update_progress = no` disables that final progress update.
+Jellyfin's playback reporting. `[jellyfin] update_progress = no` disables final and optional live progress updates.
 `[playlist] enable_host` controls which server names enable playlist handling; `item_limit` limits entries.
 MPC-BE can become slow with long playlists; reduce the limit if needed.
 
@@ -158,7 +158,23 @@ skip_intro = 90, 91, 5, 30, 70, opening, ending, op, ed, hint_only
 
 Values describe expected intro/outro lengths, tolerance, percentage bounds and chapter-name matches.
 `hint_only` shows a hint; removing it allows automatic skipping. This uses scanned/file chapter data where
-available. `[dev] playing_feedback_host` enables the retained experimental real-time mpv progress reporting.
+available. `[dev] playing_feedback_host` enables optional live mpv progress reporting for matching servers
+when playlist handling is enabled. It is off by default. For example:
+
+```ini
+[dev]
+playing_feedback_host = jellyfin.example.com
+```
+
+The backend samples mpv every five seconds, reports pause/resume and seeks on the next sample, and sends
+a heartbeat every twenty seconds (including while paused). Playback speed is used to distinguish normal
+position changes from seeks; Jellyfin's API does not expose Emby's playback-rate/event fields. Final
+reporting waits for an in-flight live request and retries missing start/stop reports, without repeating
+acknowledged lifecycle reports. Short live sessions are closed even when less than twenty seconds were
+played. Unknown-duration STRM, ISO and HLS retain their reporting restrictions. MPC-HC/MPC-BE still collect
+positions through their HTTP interface and report when playback closes; this option does not enable MPC
+live reporting. See [the upstream backport analysis](upstream-backports.md) for scope and limitations.
+
 The standalone Lua reporting script is removed; files opened outside this integration are not linked to Jellyfin.
 
 ## PotPlayer and Dandan

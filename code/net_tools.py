@@ -188,58 +188,22 @@ def multi_thread_requests(urls: Union[list, tuple, dict], **kwargs):
     return result
 
 
-def change_jellyfin_play_position(scheme, netloc, item_id, stop_sec, play_session_id, headers, **kwargs):
+def change_jellyfin_play_position(stop_sec, data):
     if stop_sec > 10 * 60 * 60:
         logger.error('stop_sec error, check it')
         return
-    ticks = stop_sec * 10 ** 7
-    if not kwargs.get('update_success'):  # marked by the real-time playback reporting feature
+    from code.jellyfin_api_thin import JellyfinApiThin
+
+    realtime = data.get('realtime_data', {})
+    if realtime.get('end'):
+        return
+    api = JellyfinApiThin(data)
+    if not realtime.get('start'):
         # If this request is omitted, newer Jellyfin versions will put new "continue watching" entries at the end.
-        requests_urllib(f'{scheme}://{netloc}/Sessions/Playing',
-                        headers=headers,
-                        _json={
-                            'ItemId': item_id,
-                            'PlaySessionId': play_session_id,
-                        })
-    requests_urllib(f'{scheme}://{netloc}/Sessions/Playing/Stopped',
-                    headers=headers,
-                    _json={
-                        'PositionTicks': ticks,
-                        'ItemId': item_id,
-                        'PlaySessionId': play_session_id,
-                    })
-
-
-def realtime_playing_request_sender(data, cur_sec, method='playing'):
-    ticks = int(cur_sec * 10 ** 7)
-    url_path = {
-        'start': 'Sessions/Playing',
-        'playing': 'Sessions/Playing/Progress',
-        'end': 'Sessions/Playing/Stopped',
-    }[method]
-    params = {
-        'X-Emby-Token': data['api_key'],
-        'X-Emby-Device-Id': data['device_id'],
-        'X-Emby-Device-Name': 'JellyfinToLocalPlayer',
-    }
-    _json = {
-        'EventName': 'timeupdate',
-        'ItemId': data['item_id'],
-        'MediaSourceId': data['media_source_id'],
-        'PlayMethod': 'DirectStream',
-        'PlaySessionId': data['play_session_id'],
-        'PositionTicks': ticks,
-        'RepeatMode': 'RepeatNone',
-    }
-    try:
-        requests_urllib(f'{data["scheme"]}://{data["netloc"]}/{url_path}',
-                        params=params,
-                        _json=_json,
-                        headers=data['headers'],
-                        timeout=10)
-    except Exception:
-        time.sleep(30)
-        pass
+        api.report_playback(data, stop_sec, method='start')
+    api.report_playback(data, stop_sec, method='end')
+    if realtime:
+        realtime['end'] = True
 
 
 def update_server_playback_progress(stop_sec, data):
@@ -258,7 +222,7 @@ def update_server_playback_progress(stop_sec, data):
     if not normal_file:
         logger.info(f'skip update progress because media is {ext}')
         return
-    change_jellyfin_play_position(stop_sec=stop_sec, **data)
+    change_jellyfin_play_position(stop_sec=stop_sec, data=data)
     logger.info(f'update progress: {data["basename"]} {stop_sec=}')
 
 
